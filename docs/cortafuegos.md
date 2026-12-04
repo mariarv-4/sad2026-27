@@ -42,3 +42,13 @@ Todo tráfico que no aparezca explícitamente permitido está **prohibido** (`po
 
 1. **Acceso de los clientes LDAP al servidor `idp-MRV` (`TCP 389` con StartTLS):** En la Práctica 3 se configuró SSSD contra `ldap://172.3.7.2` tanto en `empleado-MRV` (LAN) como en `www-MRV` (DMZ) para autenticar usuarios del dominio `mrv.internal` y obtener las claves públicas SSH de los administradores (`AuthorizedKeysCommand`). Sin embargo, en las reglas iniciales R1–R7 no figura el flujo `TCP 389` hacia `idp`. Sin ese flujo, cuando no exista caché previa en SSSD, fallará el inicio de sesión de los empleados en la LAN y la consulta de usuarios/claves LDAP desde `www` y `adminpc`.
 2. **Excepción de consola de gestión (`vagrant ssh`) en el `gw`:** Vagrant administra la máquina `gw` entrando por `eth0` desde `10.0.2.2` al puerto `TCP 22`. Aunque G3 restringe el SSH del `gw` a `adminpc`, es imprescindible mantener y documentar esa puerta de servicio en `eth0` (equivalente en producción a una consola de gestión fuera de banda / IPMI) junto con `UDP 67` en `salida` para renovar la IP por DHCP en la interfaz NAT.
+
+---
+
+## 5. Ejercicio 3: NAT y publicación web
+
+**Pregunta:** *En el registro de `www` (`/var/log/nginx/access.log`) aparece `203.0.113.10`, la IP real de `externo`, y no la del `gw`. ¿Por qué? ¿Qué tipo de NAT se ha aplicado, y en qué momento del camino del paquete?*
+
+- Se ha aplicado **DNAT (*Destination NAT*)** en la cadena `pre` de la tabla `ip traduccion` (`type nat hook prerouting priority dstnat`), es decir, **en el gancho `prerouting`, justo cuando el paquete entra por `eth1` (`$IF_WAN`) y antes de que el kernel tome la decisión de enrutamiento**.
+- El DNAT reescribe exclusivamente la **dirección IP de destino** del paquete (cambiando `203.0.113.254` por `172.1.7.3`, la IP de `www-MRV`), dejando intacta la **dirección IP de origen** (`203.0.113.10`).
+- Posteriormente, tras pasar por `forward` (`paso`), el paquete sale hacia la DMZ por `eth2` (`$IF_DMZ`), donde **no** se aplica `masquerade` (SNAT solo actúa cuando el tráfico sale hacia el exterior por `eth0` o `eth1`). Por eso Nginx registra la IP real del cliente externo (`203.0.113.10`), y cuando `www` envía la respuesta a `203.0.113.10` a través de su puerta de enlace (`gw`), el seguimiento de conexiones (*conntrack*) invierte automáticamente la traducción poniendo `203.0.113.254` como origen hacia `externo`.
