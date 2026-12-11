@@ -20,7 +20,7 @@ Nuestra empresa mantiene servicios conectados a Internet a través del `gw-MRV`,
 
 ---
 
-## 3. Matriz de flujos (versión actualizada tras el Ejercicio 5)
+## 3. Matriz de flujos (versión final)
 
 Todo tráfico que no aparezca explícitamente permitido está **prohibido** (`policy drop`). Las respuestas a conexiones ya establecidas se permiten mediante una única regla de estado (`ct state established,related accept`).
 
@@ -88,3 +88,43 @@ kernel: FW-PASO: IN=eth1 OUT=eth4 MAC=... SRC=203.0.113.10 DST=172.3.7.2 LEN=60 
   3. **Mínimo privilegio en el cliente LDAP**: `www` no almacena la contraseña de `cn=admin`, solo realiza búsquedas sin privilegios administrativos y restringe el inicio de sesión mediante `simple_allow_groups = admins` y autenticación SSH solo por clave pública.
 - **¿Por qué SSSD dejaba entrar a algunos usuarios ya conocidos antes de borrar la caché?**
   Porque en `/etc/sssd/sssd.conf` está configurada la directiva `cache_credentials = true`. Gracias a ella, SSSD almacena localmente en disco la identidad y el verificador de credenciales de los usuarios que ya se autenticaron con éxito cuando el `idp` era accesible, permitiendo iniciar sesión en modo *offline* hasta que la caché caduca o se invalida manualmente con `sudo sss_cache -E`.
+
+---
+
+## 7. Procedimiento de operación, comprobación y recuperación
+
+### 1. Cómo se aplica un cambio
+
+1. Editar el fichero `gw/nftables.conf` en el repositorio desde el equipo anfitrión.
+2. Dentro del `gw`, cargar el cambio mediante el script de validación atómica:
+   ```bash
+   sudo bash /vagrant/gw/aplicar.sh
+   ```
+   Este script elimina posibles retornos de carro de Windows (`tr -d '\r'`), comprueba la sintaxis en seco con `nft -c -f /tmp/nftables.nuevo` (si hay cualquier error aborta gracias a `set -e` sin tocar el cortafuegos activo), copia el fichero validado a `/etc/nftables.conf` para que persista tras reiniciar, y lo aplica con `nft -f /etc/nftables.conf`.
+
+### 2. Cómo se comprueba
+
+1. Revisar el conjunto de reglas cargado en el kernel:
+   ```bash
+   vagrant ssh gw -c "sudo nft list ruleset"
+   ```
+2. Ejecutar la batería automatizada en las seis máquinas de la infraestructura (`gw`, `adminpc`, `empleado`, `www`, `idp` y `externo`):
+   ```bash
+   sudo bash /vagrant/tests/pruebas-cortafuegos.sh
+   ```
+3. Si alguna conexión legítima falla, inspeccionar los paquetes descartados en el registro del kernel sin desactivar reglas:
+   ```bash
+   vagrant ssh gw -c "sudo journalctl -k -g FW- -n 20 --no-pager"
+   ```
+4. Una vez verificado que todas las pruebas terminan en `[ OK ]`, registrar el cambio en Git (`git add` y `git commit`).
+
+### 3. Qué hacer si te quedas fuera del `gw`
+
+Como `nftables` está habilitado en el arranque (`systemctl enable nftables`) y lee `/etc/nftables.conf`, **reiniciar la máquina no elimina el bloqueo**. Existen dos procedimientos de recuperación:
+
+- **Opción A — Consola local de VirtualBox (sin destruir la máquina):** Abrir la pantalla local de la máquina `gw` desde la interfaz gráfica de VirtualBox, iniciar sesión por consola con el usuario local `vagrant` (contraseña `vagrant`), vaciar las reglas en memoria con `sudo nft flush ruleset`, corregir `gw/nftables.conf` en el repositorio y volver a ejecutar `sudo bash /vagrant/gw/aplicar.sh`.
+- **Opción B — Recreación mediante Infraestructura como Código:** Corregir el fallo en `gw/nftables.conf` desde el equipo anfitrión y recrear el `gw` desde cero para que `gw/provision.sh` cargue automáticamente la versión corregida:
+  ```bash
+  vagrant destroy -f gw
+  vagrant up gw
+  ```
