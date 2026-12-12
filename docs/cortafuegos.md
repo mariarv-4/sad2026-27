@@ -128,3 +128,22 @@ Como `nftables` está habilitado en el arranque (`systemctl enable nftables`) y 
   vagrant destroy -f gw
   vagrant up gw
   ```
+
+---
+
+## 8. Ampliación: Frenar los ataques de fuerza bruta en SSH (y papel del `burst`)
+
+Para evitar que una posible infección en `adminpc-MRV` (`172.2.7.10`) pueda lanzar ataques automatizados de fuerza bruta por SSH contra `www` o `idp`, se ha añadido en la tabla `inet filtro` el conjunto dinámico `ssh_nuevas` (`type ipv4_addr`, `flags dynamic`, `timeout 1m`) y, en la cadena `paso` justo antes de las reglas `R5`, la regla:
+
+```nft
+tcp dport 22 ct state new add @ssh_nuevas { ip saddr limit rate over 3/minute } log prefix "FW-SSH-ABUSO: " drop
+```
+
+### ¿Por qué se permiten 5 conexiones seguidas y empieza a bloquear en la 6.ª (`burst`)?
+
+Al lanzar el bucle de 8 conexiones seguidas desde `adminpc-MRV` contra `172.1.7.3:22`, las conexiones **1 a 5 aparecen como `abierto`** y **a partir de la 6 (`6`, `7` y `8`) salen `bloqueado`**, pese a haber escrito `limit rate over 3/minute`.
+
+Esto ocurre por el parámetro **`burst` (ráfaga)** del algoritmo *token bucket* (cubo de fichas) que utiliza `nftables`:
+- Cuando no se indica un `burst` explícito en `limit rate`, `nftables` asigna por defecto **`burst 5 packets`** (como se observa al ejecutar `sudo nft list set inet filtro ssh_nuevas`, donde el elemento aparece como `172.2.7.10 limit rate over 3/minute burst 5 packets`).
+- El cubo comienza lleno con **5 fichas**: las 5 primeras conexiones `SYN` rápidas (`ct state new`) consumen una ficha cada una y pasan sin superar el límite.
+- Las fichas solo se recargan a razón de **3 por minuto** (1 ficha nueva cada 20 segundos). Al llegar la **6.ª conexión** de forma inmediata, el cubo está vacío, se cumple la condición `over 3/minute`, se registra en `journalctl` con el prefijo `FW-SSH-ABUSO: ` y el paquete se descarta con `drop`. Tras 1 minuto sin nuevos intentos (`timeout 1m`), la IP caduca y desaparece automáticamente del conjunto dinámico.
